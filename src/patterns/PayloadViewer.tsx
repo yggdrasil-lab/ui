@@ -2,6 +2,7 @@ import React, { useId, useMemo, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Copy } from 'lucide-react';
 import { twMerge } from 'tailwind-merge';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
+import { formatBytes } from '../utils/format';
 import { Button } from '../primitives/Button';
 import { GlassCard } from '../primitives/GlassCard';
 import { StatusBadge } from '../primitives/StatusBadge';
@@ -97,12 +98,6 @@ function sanitizeJsonValue(
   } finally {
     ancestors.delete(value);
   }
-}
-
-function formatByteSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 interface FormattedPayload {
@@ -286,7 +281,7 @@ export const PayloadViewer: React.FC<PayloadViewerProps> = ({
   const formatted = useMemo(() => formatPayload(payload, redactKeys), [payload, redactKeys]);
   const isCopied = copiedKey === 'payload';
   const lineLabel = `${formatted.lines} ${formatted.lines === 1 ? 'line' : 'lines'}`;
-  const summaryBadge = `${formatted.formatLabel} | ${formatByteSize(formatted.bytes)} | ${lineLabel}`;
+  const summaryBadge = `${formatted.formatLabel} | ${formatBytes(formatted.bytes)} | ${lineLabel}`;
 
   return (
     <GlassCard

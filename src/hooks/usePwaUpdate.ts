@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { clearBrowserCaches, resetClientCacheAndReload } from '../utils/cacheReset';
 
 export const SW_UPDATE_POLL_INTERVAL_MS = 60 * 60 * 1000;
@@ -9,6 +9,9 @@ export interface UsePwaUpdateOptions {
   onExternalNeedRefreshChange?: (needRefresh: boolean) => void;
   updateServiceWorker?: (reloadPage?: boolean) => Promise<void> | void;
   registration?: ServiceWorkerRegistration | null;
+  clearCachesOnMount?: boolean;
+  clearCachesOnApply?: boolean;
+  preserveCachePrefixes?: string[];
 }
 
 export interface UsePwaUpdateResult {
@@ -21,54 +24,78 @@ export interface UsePwaUpdateResult {
   hardReset: () => Promise<void>;
 }
 
-export function usePwaUpdate(options: UsePwaUpdateOptions = {}): UsePwaUpdateResult {
-  const {
-    pollIntervalMs = SW_UPDATE_POLL_INTERVAL_MS,
-    externalNeedRefresh,
-    onExternalNeedRefreshChange,
-    updateServiceWorker,
-    registration: externalRegistration,
-  } = options;
+function waitForWorkerSettled(worker: ServiceWorker): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const onStateChange = () => {
+      if (
+        worker.state === 'installed' ||
+        worker.state === 'activated' ||
+        worker.state === 'redundant'
+      ) {
+        worker.removeEventListener('statechange', onStateChange);
+        resolve();
+      }
+    };
+    worker.addEventListener('statechange', onStateChange);
+  });
+}
 
+async function inspectRegistrationForUpdate(
+  reg: ServiceWorkerRegistration,
+  onNeedRefresh: () => void
+): Promise<boolean> {
+  await reg.update();
+  if (reg.waiting) {
+    onNeedRefresh();
+    return true;
+  }
+  if (reg.installing) {
+    await waitForWorkerSettled(reg.installing);
+    if (reg.waiting) {
+      onNeedRefresh();
+      return true;
+    }
+  }
+  return false;
+}
+
+function useTransientUpdateMessage() {
+  const timerRef = useRef<number | undefined>(undefined);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const showMessage = useCallback((msg: string) => {
+    setMessage(msg);
+    if (typeof window === 'undefined') return;
+    if (timerRef.current !== undefined) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => setMessage(null), 3500);
+  }, []);
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== undefined && typeof window !== 'undefined') {
+      window.clearTimeout(timerRef.current);
+    }
+  }, []);
+
+  return { message, setMessage, showMessage, clearTimer };
+}
+
+function useSwRegistration(
+  externalRegistration: ServiceWorkerRegistration | null | undefined,
+  onWaitingFound: () => void
+) {
   const registrationRef = useRef<ServiceWorkerRegistration | undefined>(
     externalRegistration ?? undefined
   );
-  const updateRequestedRef = useRef<boolean>(false);
-  const messageTimerRef = useRef<number | undefined>(undefined);
-  const [internalNeedRefresh, setInternalNeedRefresh] = useState<boolean>(false);
-  const [checkingForUpdate, setCheckingForUpdate] = useState<boolean>(false);
-  const [updateCheckMessage, setUpdateCheckMessage] = useState<string | null>(null);
-
-  const needRefresh = externalNeedRefresh ?? internalNeedRefresh;
-
-  const setNeedRefresh = useCallback(
-    (next: boolean) => {
-      setInternalNeedRefresh(next);
-      onExternalNeedRefreshChange?.(next);
-    },
-    [onExternalNeedRefreshChange]
-  );
 
   useEffect(() => {
-    if (externalRegistration) {
-      registrationRef.current = externalRegistration;
-      if (externalRegistration.waiting) {
-        setNeedRefresh(true);
-      }
+    if (!externalRegistration) return;
+    registrationRef.current = externalRegistration;
+    if (externalRegistration.waiting) {
+      onWaitingFound();
     }
-  }, [externalRegistration, setNeedRefresh]);
-
-  const showTransientMessage = useCallback((msg: string) => {
-    setUpdateCheckMessage(msg);
-    if (messageTimerRef.current !== undefined && typeof window !== 'undefined') {
-      window.clearTimeout(messageTimerRef.current);
-    }
-    if (typeof window !== 'undefined') {
-      messageTimerRef.current = window.setTimeout(() => {
-        setUpdateCheckMessage(null);
-      }, 3500);
-    }
-  }, []);
+  }, [externalRegistration, onWaitingFound]);
 
   const getRegistration = useCallback(async (): Promise<ServiceWorkerRegistration | undefined> => {
     if (registrationRef.current) {
@@ -84,91 +111,29 @@ export function usePwaUpdate(options: UsePwaUpdateOptions = {}): UsePwaUpdateRes
     return undefined;
   }, []);
 
-  const checkRegistrationForUpdate = useCallback(
-    async (reg: ServiceWorkerRegistration): Promise<boolean> => {
-      await reg.update();
-      if (reg.waiting) {
-        setNeedRefresh(true);
-        return true;
-      }
-      if (reg.installing) {
-        const installingWorker = reg.installing;
-        await new Promise<void>((resolve) => {
-          const onStateChange = () => {
-            if (
-              installingWorker.state === 'installed' ||
-              installingWorker.state === 'activated' ||
-              installingWorker.state === 'redundant'
-            ) {
-              installingWorker.removeEventListener('statechange', onStateChange);
-              resolve();
-            }
-          };
-          installingWorker.addEventListener('statechange', onStateChange);
-        });
-        if (reg.waiting) {
-          setNeedRefresh(true);
-          return true;
-        }
-      }
-      return false;
-    },
-    [setNeedRefresh]
-  );
+  return { getRegistration };
+}
 
-  const triggerSilentUpdateCheck = useCallback(async () => {
-    try {
-      const reg = await getRegistration();
-      if (!reg) return;
-      await checkRegistrationForUpdate(reg);
-    } catch {
-      // Ignore transient network errors during background/foreground SW checks
-    }
-  }, [getRegistration, checkRegistrationForUpdate]);
+interface UseSwPollEffectOptions {
+  clearCachesOnMount: boolean;
+  preserveCachePrefixesRef: MutableRefObject<string[] | undefined>;
+  triggerSilentUpdateCheck: () => Promise<void>;
+  pollIntervalMs: number;
+  clearTimer: () => void;
+}
 
-  const checkForUpdates = useCallback(async () => {
-    setCheckingForUpdate(true);
-    setUpdateCheckMessage(null);
-    try {
-      const reg = await getRegistration();
-      if (!reg) {
-        showTransientMessage('Up to date');
-        return;
-      }
-      const found = await checkRegistrationForUpdate(reg);
-      showTransientMessage(found ? 'Update ready' : 'Up to date');
-    } catch {
-      showTransientMessage('Update check failed');
-    } finally {
-      setCheckingForUpdate(false);
-    }
-  }, [getRegistration, checkRegistrationForUpdate, showTransientMessage]);
-
-  const applyUpdate = useCallback(async () => {
-    updateRequestedRef.current = true;
-    await clearBrowserCaches();
-    const reg = await getRegistration();
-    if (reg?.waiting) {
-      reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-    }
-    if (updateServiceWorker) {
-      await updateServiceWorker(true);
-    } else if (typeof window !== 'undefined') {
-      window.location.reload();
-    }
-  }, [getRegistration, updateServiceWorker]);
-
-  const dismissUpdate = useCallback(() => {
-    setNeedRefresh(false);
-  }, [setNeedRefresh]);
-
-  const hardReset = useCallback(async () => {
-    await resetClientCacheAndReload();
-  }, []);
-
+function useSwPollEffect({
+  clearCachesOnMount,
+  preserveCachePrefixesRef,
+  triggerSilentUpdateCheck,
+  pollIntervalMs,
+  clearTimer,
+}: UseSwPollEffectOptions): void {
   useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    void clearBrowserCaches();
+    if (clearCachesOnMount === true) {
+      void clearBrowserCaches({ preservePrefixes: preserveCachePrefixesRef.current });
+    }
     void triggerSilentUpdateCheck();
 
     const onVisibilityChange = () => {
@@ -178,19 +143,17 @@ export function usePwaUpdate(options: UsePwaUpdateOptions = {}): UsePwaUpdateRes
     };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
-    const intervalId = window.setInterval(() => {
-      void triggerSilentUpdateCheck();
-    }, pollIntervalMs);
+    const intervalId = window.setInterval(() => void triggerSilentUpdateCheck(), pollIntervalMs);
 
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.clearInterval(intervalId);
-      if (messageTimerRef.current !== undefined) {
-        window.clearTimeout(messageTimerRef.current);
-      }
+      clearTimer();
     };
-  }, [triggerSilentUpdateCheck, pollIntervalMs]);
+  }, [clearCachesOnMount, preserveCachePrefixesRef, triggerSilentUpdateCheck, pollIntervalMs, clearTimer]);
+}
 
+function useControllerChangeReload(updateRequestedRef: MutableRefObject<boolean>): void {
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
     let refreshing = false;
@@ -204,10 +167,131 @@ export function usePwaUpdate(options: UsePwaUpdateOptions = {}): UsePwaUpdateRes
     return () => {
       navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
     };
-  }, []);
+  }, [updateRequestedRef]);
+}
+
+function useUpdateActions(options: {
+  getRegistration: () => Promise<ServiceWorkerRegistration | undefined>;
+  onNeedRefresh: () => void;
+  setCheckingForUpdate: (val: boolean) => void;
+  setMessage: (msg: string | null) => void;
+  showMessage: (msg: string) => void;
+  clearCachesOnApply: boolean;
+  preserveCachePrefixesRef: MutableRefObject<string[] | undefined>;
+  updateRequestedRef: MutableRefObject<boolean>;
+  updateServiceWorker?: (reloadPage?: boolean) => Promise<void> | void;
+}) {
+  const {
+    getRegistration,
+    onNeedRefresh,
+    setCheckingForUpdate,
+    setMessage,
+    showMessage,
+    clearCachesOnApply,
+    preserveCachePrefixesRef,
+    updateRequestedRef,
+    updateServiceWorker,
+  } = options;
+
+  const triggerSilentUpdateCheck = useCallback(async () => {
+    try {
+      const reg = await getRegistration();
+      if (reg) await inspectRegistrationForUpdate(reg, onNeedRefresh);
+    } catch {
+      // Ignore transient network errors during background/foreground SW checks
+    }
+  }, [getRegistration, onNeedRefresh]);
+
+  const checkForUpdates = useCallback(async () => {
+    setCheckingForUpdate(true);
+    setMessage(null);
+    try {
+      const reg = await getRegistration();
+      if (!reg) {
+        showMessage('Up to date');
+        return;
+      }
+      const found = await inspectRegistrationForUpdate(reg, onNeedRefresh);
+      showMessage(found ? 'Update ready' : 'Up to date');
+    } catch {
+      showMessage('Update check failed');
+    } finally {
+      setCheckingForUpdate(false);
+    }
+  }, [getRegistration, onNeedRefresh, setCheckingForUpdate, setMessage, showMessage]);
+
+  const applyUpdate = useCallback(async () => {
+    updateRequestedRef.current = true;
+    if (clearCachesOnApply !== false) {
+      await clearBrowserCaches({ preservePrefixes: preserveCachePrefixesRef.current });
+    }
+    const reg = await getRegistration();
+    reg?.waiting?.postMessage({ type: 'SKIP_WAITING' });
+    if (updateServiceWorker) {
+      await updateServiceWorker(true);
+    } else if (typeof window !== 'undefined') {
+      window.location.reload();
+    }
+  }, [clearCachesOnApply, getRegistration, preserveCachePrefixesRef, updateRequestedRef, updateServiceWorker]);
+
+  return { triggerSilentUpdateCheck, checkForUpdates, applyUpdate };
+}
+
+export function usePwaUpdate(options: UsePwaUpdateOptions = {}): UsePwaUpdateResult {
+  const {
+    pollIntervalMs = SW_UPDATE_POLL_INTERVAL_MS,
+    externalNeedRefresh,
+    onExternalNeedRefreshChange,
+    updateServiceWorker,
+    registration: externalRegistration,
+    clearCachesOnMount = false,
+    clearCachesOnApply = true,
+    preserveCachePrefixes,
+  } = options;
+
+  const preserveCachePrefixesRef = useRef<string[] | undefined>(preserveCachePrefixes);
+  preserveCachePrefixesRef.current = preserveCachePrefixes;
+  const updateRequestedRef = useRef<boolean>(false);
+  const [internalNeedRefresh, setInternalNeedRefresh] = useState<boolean>(false);
+  const [checkingForUpdate, setCheckingForUpdate] = useState<boolean>(false);
+  const { message: updateCheckMessage, setMessage, showMessage, clearTimer } = useTransientUpdateMessage();
+
+  const setNeedRefresh = useCallback(
+    (next: boolean) => {
+      setInternalNeedRefresh(next);
+      onExternalNeedRefreshChange?.(next);
+    },
+    [onExternalNeedRefreshChange]
+  );
+  const onNeedRefresh = useCallback(() => setNeedRefresh(true), [setNeedRefresh]);
+  const { getRegistration } = useSwRegistration(externalRegistration, onNeedRefresh);
+
+  const { triggerSilentUpdateCheck, checkForUpdates, applyUpdate } = useUpdateActions({
+    getRegistration,
+    onNeedRefresh,
+    setCheckingForUpdate,
+    setMessage,
+    showMessage,
+    clearCachesOnApply,
+    preserveCachePrefixesRef,
+    updateRequestedRef,
+    updateServiceWorker,
+  });
+
+  useSwPollEffect({
+    clearCachesOnMount,
+    preserveCachePrefixesRef,
+    triggerSilentUpdateCheck,
+    pollIntervalMs,
+    clearTimer,
+  });
+  useControllerChangeReload(updateRequestedRef);
+
+  const dismissUpdate = useCallback(() => setNeedRefresh(false), [setNeedRefresh]);
+  const hardReset = useCallback(async () => resetClientCacheAndReload(), []);
 
   return {
-    needRefresh,
+    needRefresh: externalNeedRefresh ?? internalNeedRefresh,
     checkingForUpdate,
     updateCheckMessage,
     checkForUpdates,

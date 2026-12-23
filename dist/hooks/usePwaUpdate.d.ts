@@ -5,6 +5,9 @@ export interface UsePwaUpdateOptions {
     onExternalNeedRefreshChange?: (needRefresh: boolean) => void;
     updateServiceWorker?: (reloadPage?: boolean) => Promise<void> | void;
     registration?: ServiceWorkerRegistration | null;
+    clearCachesOnMount?: boolean;
+    clearCachesOnApply?: boolean;
+    preserveCachePrefixes?: string[];
 }
 export interface UsePwaUpdateResult {
     needRefresh: boolean;
