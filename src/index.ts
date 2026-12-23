@@ -47,6 +47,7 @@ export * from './patterns/ConfirmActionBox';
 export * from './patterns/DeltaBadge';
 export * from './patterns/GoalProgressCard';
 export * from './patterns/InlineNotesEditor';
+export * from './patterns/IosInstallBanner';
 export * from './patterns/KeyValueList';
 export * from './patterns/LoadMoreFooter';
 export * from './patterns/MetricHero';
@@ -64,6 +65,8 @@ export * from './patterns/SummaryMetricGrid';
 export * from './hooks/useAppResumeRefresh';
 export * from './hooks/useCopyFeedback';
 export * from './hooks/useDebouncedValue';
+export * from './hooks/useMediaQuery';
+export * from './hooks/useOfflineStatus';
 export * from './hooks/useOffsetPagination';
 export * from './hooks/usePwaUpdate';
 export * from './hooks/useRestTimer';
@@ -72,6 +75,8 @@ export * from './utils/format';
 export * from './utils/viewport';
 export * from './utils/cacheReset';
 export * from './utils/clipboard';
+export * from './utils/serviceWorker';
+export * from './utils/storage';
 
 // Auth & Session
 export * from './auth';

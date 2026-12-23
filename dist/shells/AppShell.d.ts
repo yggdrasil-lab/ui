@@ -4,5 +4,6 @@ export interface AppShellProps {
     bottomNav?: React.ReactNode;
     children: React.ReactNode;
     className?: string;
+    mainClassName?: string;
 }
 export declare const AppShell: React.FC<AppShellProps>;

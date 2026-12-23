@@ -65,3 +65,39 @@ export function formatAucklandTime(date: Date = new Date()): string {
     hour12: false,
   }).format(date);
 }
+
+export interface FormatBytesOptions {
+  /**
+   * Number of decimal places for KB/MB/GB output.
+   * Default: 1
+   */
+  decimals?: number;
+}
+
+/**
+ * Formats a byte count into a human-readable string (B, KB, MB, GB).
+ * Non-finite or non-positive values format as '0 B'.
+ */
+export function formatBytes(
+  bytes: number,
+  options: FormatBytesOptions = {}
+): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return '0 B';
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+
+  const decimals = Math.max(0, options.decimals ?? 1);
+  const kb = bytes / 1024;
+  if (kb < 1024) {
+    return `${kb.toFixed(decimals)} KB`;
+  }
+  const mb = kb / 1024;
+  if (mb < 1024) {
+    return `${mb.toFixed(decimals)} MB`;
+  }
+  const gb = mb / 1024;
+  return `${gb.toFixed(decimals)} GB`;
+}
