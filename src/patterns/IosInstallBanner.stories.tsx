@@ -48,3 +48,14 @@ export const KratosCopy: Story = {
     </div>
   ),
 };
+
+export const PersistenceDemo: Story = {
+  render: () => (
+    <div className="p-6 bg-background max-w-lg min-h-[160px]">
+      <IosInstallBanner
+        appName="Yggdrasil"
+        storageKey="storybook:ios-install-persist"
+      />
+    </div>
+  ),
+};

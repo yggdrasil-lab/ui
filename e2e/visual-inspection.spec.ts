@@ -1,4 +1,69 @@
-import { test, expect, devices, type Locator } from '@playwright/test';
+import { test, expect, devices, type Locator, type Page } from '@playwright/test';
+
+const IOS_INSTALL_STORIES = [
+  {
+    id: 'patterns-iosinstallbanner--default',
+    file: '24-ios-install-banner-default.png',
+    title: 'Install Yggdrasil on iPhone or iPad',
+  },
+  {
+    id: 'patterns-iosinstallbanner--odysseus-copy',
+    file: '25-ios-install-banner-odysseus.png',
+    title: 'Install Odysseus on iPhone or iPad',
+  },
+  {
+    id: 'patterns-iosinstallbanner--kratos-copy',
+    file: '26-ios-install-banner-kratos.png',
+    title: 'Keep Kratos ready at the gym',
+  },
+] as const;
+
+const IOS_INSTALL_PERSIST_KEY = 'storybook:ios-install-persist';
+
+const captureAppShell = async (page: Page, platform: string): Promise<void> => {
+  await page.goto('/iframe.html?id=shells-appshell--default&viewMode=story');
+  await expect(page.locator('header h1')).toBeVisible();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `screenshots/${platform}/01-app-shell.png` });
+};
+
+const captureIosInstallStories = async (page: Page, platform: string): Promise<void> => {
+  for (const story of IOS_INSTALL_STORIES) {
+    await page.goto(`/iframe.html?id=${story.id}&viewMode=story`);
+    await expect(page.getByText(story.title)).toBeVisible();
+    await page.screenshot({ path: `screenshots/${platform}/${story.file}` });
+  }
+};
+
+const assertIosInstallDismiss = async (page: Page): Promise<void> => {
+  await page.goto('/iframe.html?id=patterns-iosinstallbanner--default&viewMode=story');
+  const banner = page.getByText('Install Yggdrasil on iPhone or iPad');
+  await expect(banner).toBeVisible();
+  await page.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(banner).toBeHidden();
+};
+
+const assertIosInstallPersistence = async (page: Page, platform: string): Promise<void> => {
+  await page.goto('/iframe.html?id=patterns-iosinstallbanner--persistence-demo&viewMode=story');
+  const banner = page.getByText('Install Yggdrasil on iPhone or iPad');
+
+  if (platform !== 'ios') {
+    await expect(banner).toBeHidden();
+    return;
+  }
+
+  await expect(banner).toBeVisible();
+  await page.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(banner).toBeHidden();
+  await expect
+    .poll(() =>
+      page.evaluate((key) => window.localStorage.getItem(key), IOS_INSTALL_PERSIST_KEY)
+    )
+    .toBe('true');
+
+  await page.reload();
+  await expect(banner).toBeHidden();
+};
 
 const readThemeTokens = async (locator: Locator) =>
   locator.evaluate((el) => {
@@ -172,5 +237,23 @@ for (const { name: platform, options } of PLATFORMS) {
 
       await page.screenshot({ path: `screenshots/${platform}/23-theme-showcase.png`, fullPage: true });
     });
+
+    test(`captures IosInstallBanner stories and verifies dismiss behavior on ${platform}`, async ({
+      page,
+    }) => {
+      await captureIosInstallStories(page, platform);
+      await assertIosInstallDismiss(page);
+      await assertIosInstallPersistence(page, platform);
+    });
   });
 }
+
+test.describe('UI Component Library Visual Inspection - DESKTOP (1280x800)', () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test('captures AppShell and IosInstallBanner stories at 1280x800', async ({ page }) => {
+    await captureAppShell(page, 'desktop');
+    await captureIosInstallStories(page, 'desktop');
+    await assertIosInstallDismiss(page);
+  });
+});
